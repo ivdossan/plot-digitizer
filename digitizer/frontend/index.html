@@ -1,0 +1,1401 @@
+<!DOCTYPE html>
+<!--
+  Plot Digitizer - interactive canvas (Streamlit custom component, API v1).
+
+  Shows the uploaded graph with zoom/pan, rulers, a magnifier ("loupe"), a
+  calibrated coordinate grid and the clicked points.
+
+  Phase 1 (calibrate): every click opens a small form where the user types the
+  value of that reference point (and picks a linear or log scale).  The point
+  is only sent to Python once valid values were entered.
+  Phase 2 (digitize): clicks add, move and delete data points.
+
+  User actions are sent to Python as a batch with unique ids; Python stores
+  them in the session and sends the updated state back.  Markers are drawn
+  immediately (optimistic update) so clicking never waits for the server.
+  The Streamlit message protocol is implemented directly in the script below,
+  so the component needs no npm/React build step.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Plot Digitizer canvas</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- two rows: what a click does now + history, then the view controls -->
+    <div class="toolbar" role="toolbar" aria-label="Canvas tools">
+      <div class="tb-row">
+        <span id="hint" class="hint" role="status"></span>
+        <div class="tb-group">
+          <button type="button" id="btn-undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button type="button" id="btn-redo" title="Redo (Ctrl+Y)">Redo</button>
+        </div>
+      </div>
+      <div class="tb-row">
+        <div class="tb-group">
+          <button type="button" id="btn-zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+          <span id="zoom-label" class="zoom-label">100%</span>
+          <button type="button" id="btn-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button type="button" id="btn-fit" title="Fit the whole image (0)">Fit</button>
+          <button type="button" id="btn-actual" title="Actual pixels, 1 image px = 1 screen px (1)">1:1</button>
+        </div>
+        <div class="tb-group toggles">
+          <label title="Calibrated coordinate grid with data values"><input type="checkbox" id="opt-grid" /> Grid</label>
+          <label title="Pixel rulers along the edges"><input type="checkbox" id="opt-rulers" /> Rulers</label>
+          <label title="Number each point"><input type="checkbox" id="opt-labels" /> Labels</label>
+          <label title="Magnifier (loupe)"><input type="checkbox" id="opt-loupe" /> Loupe</label>
+          <select id="opt-loupe-mode" title="Where the magnifier is shown" aria-label="Loupe position">
+            <option value="fixed">fixed · drag to move</option>
+            <option value="follow">follows the cursor</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div id="stage" class="stage" tabindex="0" aria-label="Graph image. Click to place points; wheel to zoom; drag to pan.">
+      <canvas id="canvas"></canvas>
+      <canvas id="loupe" class="loupe"></canvas>
+      <div id="loupe-grip" class="loupe-grip" hidden role="button" aria-label="Move the magnifier"
+           title="Drag to move the magnifier · double-click to put it back in the corner"></div>
+      <div id="readout" class="readout"></div>
+      <div id="tooltip" class="tooltip"></div>
+      <div id="wheel-hint" class="wheel-hint"></div>
+      <div id="empty" class="empty">Loading image…</div>
+
+      <!-- value form for a reference point (Phase 1) -->
+      <form id="calib-form" class="calib-form" hidden autocomplete="off" novalidate>
+        <div class="cf-head"><span id="cf-dot" class="cf-dot"></span><b id="cf-title">Origin O</b></div>
+        <div id="cf-sub" class="cf-sub"></div>
+        <label class="cf-row" id="cf-row-a"><span id="cf-label-a">x₀ =</span>
+          <input id="cf-a" type="text" inputmode="decimal" spellcheck="false" placeholder="e.g. 0, 2.5, 1e-3, 10^4" /></label>
+        <label class="cf-row" id="cf-row-b"><span id="cf-label-b">y₀ =</span>
+          <input id="cf-b" type="text" inputmode="decimal" spellcheck="false" placeholder="e.g. 0, 2.5, 1e-3, 10^4" /></label>
+        <div class="cf-scale" id="cf-scale-x"><span>x-axis scale</span>
+          <button type="button" data-axis="x" data-scale="Linear">Linear</button><button type="button" data-axis="x" data-scale="Log">Log</button></div>
+        <div class="cf-scale" id="cf-scale-y"><span>y-axis scale</span>
+          <button type="button" data-axis="y" data-scale="Linear">Linear</button><button type="button" data-axis="y" data-scale="Log">Log</button></div>
+        <div id="cf-error" class="cf-error" role="alert"></div>
+        <div class="cf-actions">
+          <button type="button" id="cf-cancel">Cancel</button>
+          <button type="submit" id="cf-ok" class="cf-primary">Set point</button>
+        </div>
+        <div class="cf-hint"><kbd>Enter</kbd> confirm · <kbd>Esc</kbd> cancel · click the image to move the point</div>
+      </form>
+    </div>
+
+    <div class="statusbar">
+      <span id="status" class="status"></span>
+      <span class="keys"><kbd>wheel</kbd> zoom (once the canvas is active, or <kbd>Ctrl</kbd>+wheel) · <kbd>drag</kbd> pan · drag a point to move · <kbd>right-click</kbd> delete · <kbd>Shift</kbd>+click adds on top of a point · drag the loupe's handle to move it · <kbd>Ctrl+Z</kbd> undo</span>
+    </div>
+  </div>
+
+  <script>
+  (function () {
+    "use strict";
+
+    /* ================================================================
+     * 1. Streamlit component protocol (API v1)
+     * ================================================================ */
+    const Streamlit = {
+      lastHeight: null,
+      send(type, payload) {
+        window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, payload || {}), "*");
+      },
+      ready() { this.send("streamlit:componentReady", { apiVersion: 1 }); },
+      setFrameHeight(height) {
+        const h = Math.ceil(height);
+        if (h === this.lastHeight) return;
+        this.lastHeight = h;
+        this.send("streamlit:setFrameHeight", { height: h });
+      },
+      setValue(value) { this.send("streamlit:setComponentValue", { value: value, dataType: "json" }); },
+    };
+
+    /* ================================================================
+     * 2. DOM references and constants
+     * ================================================================ */
+    const $ = (id) => document.getElementById(id);
+    const app = $("app");
+    const stage = $("stage");
+    const canvas = $("canvas");
+    const ctx = canvas.getContext("2d");
+    const loupe = $("loupe");
+    const lctx = loupe.getContext("2d");
+    const loupeGrip = $("loupe-grip");
+    const readout = $("readout");
+    const tooltip = $("tooltip");
+    const emptyEl = $("empty");
+    const statusEl = $("status");
+    const hintEl = $("hint");
+    const zoomLabel = $("zoom-label");
+    const form = $("calib-form");
+
+    const ROLE_ORDER = ["origin", "x", "y"];
+    // Reference points: ochre, brick and slate blue (white labels on them are >= 5:1).
+    const ROLE = {
+      origin: { color: "#a65a12", tag: "O", what: "the origin, where the axes cross" },
+      x: { color: "#b3362b", tag: "X₁", what: "a point on the x-axis" },
+      y: { color: "#2b6391", tag: "Y₁", what: "a point on the y-axis" },
+    };
+    // Canvas ink for the light and dark themes (warm neutrals + the app's green).
+    const INK = {
+      light: { text: "#26231d", text2: "#4a453c", muted: "#6b6457", paper: "#fffdf8", well: "#ebe5d8",
+               ruler: "rgba(255,253,248,0.95)", rule: "rgba(38,35,29,0.22)", outline: "rgba(38,35,29,0.4)" },
+      dark: { text: "#ece7dc", text2: "#cfc8ba", muted: "#a39c8e", paper: "#302d27", well: "#262420",
+              ruler: "rgba(34,33,29,0.96)", rule: "rgba(236,230,216,0.2)", outline: "rgba(0,0,0,0.5)" },
+    };
+    const ink = () => (S.dark ? INK.dark : INK.light);
+    // Grid: thin green lines; value labels are quiet paper tags with green text.
+    const GRID = { major: "rgba(47,107,79,0.6)", minor: "rgba(47,107,79,0.22)",
+                   label: "rgba(255,253,248,0.94)", labelInk: "#2f6b4f", labelLine: "rgba(47,107,79,0.45)" };
+    const VALUE_KEYS = { origin: ["x0", "y0"], x: ["x1"], y: ["y1"] };
+    const VALUE_LABEL = { x0: "x₀", y0: "y₀", x1: "x₁", y1: "y₁" };
+    const PARTNER = { x0: "x1", x1: "x0", y0: "y1", y1: "y0" };
+    const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+    const RULER = 20;
+    const LOUPE = 170;                      // loupe diameter on a normal canvas (px)
+    // ...smaller on a small canvas (phones), so it never covers most of the image
+    const loupeSize = () => Math.round(clamp(Math.min(S.cw, S.ch) * 0.36, 110, LOUPE));
+    const GRIP_RISE = 9;                    // the loupe's handle sticks out this far above it
+    const CLICK_SLOP = 4;
+    const MIN_Z = 0.01;
+    const MAX_Z = 80;
+    const OPT_KEYS = ["grid", "rulers", "labels", "loupe"];
+
+    /* ================================================================
+     * 3. State
+     * ================================================================ */
+    const S = {
+      args: null,
+      disabled: false,
+      dark: false,
+      img: null, imgKey: null, digest: null, ready: false,
+      W: 0, H: 0,                               // original image size = world units
+      view: { z: 1, cx: 0, cy: 0, rot: 0 },     // zoom, world point at stage centre, rotation (deg)
+      needsFit: true,
+      cw: 0, ch: 0, dpr: 1,
+      pending: [], timer: null, resends: 0,
+      hover: null, hoverHit: null, drag: null,
+      pointers: new Map(), pinch: null, space: false,
+      form: null,                               // open value form: {role, wx, wy, scales}
+      lastHover: null,                          // last cursor position over the image (fixed loupe)
+      loupeDrag: null,                          // {dx, dy} while the loupe is being dragged
+      opts: loadOpts(),
+      statusMsg: null, statusWarn: false,
+      raf: 0,
+      display: null,
+    };
+
+    /* ================================================================
+     * 4. Small helpers
+     * ================================================================ */
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function uid(prefix) { return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    }
+    function loadOpts() {
+      const d = { grid: true, rulers: true, labels: false, loupe: true, loupeMode: "fixed", loupePos: null };
+      try { return Object.assign(d, JSON.parse(localStorage.getItem("pd-canvas-opts") || "{}")); }
+      catch (e) { return d; }
+    }
+    function saveOpts() { try { localStorage.setItem("pd-canvas-opts", JSON.stringify(S.opts)); } catch (e) { /* ignore */ } }
+    function hexA(hex, a) {
+      let h = String(hex || "#000").replace("#", "");
+      if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+      const n = parseInt(h.slice(0, 6), 16);
+      if (Number.isNaN(n)) return "rgba(0,0,0," + a + ")";
+      return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+    }
+    function fmt(v, sig) {
+      if (v === null || v === undefined || !isFinite(v)) return "—";
+      sig = sig || 6;
+      if (v === 0) return "0";
+      const a = Math.abs(v);
+      let s = (a >= 1e6 || a < 1e-4) ? v.toExponential(sig - 1) : v.toPrecision(sig);
+      if (s.indexOf("e") >= 0) {
+        let parts = s.split("e"), m = parts[0];
+        if (m.indexOf(".") >= 0) m = m.replace(/0+$/, "").replace(/\.$/, "");
+        return m + "e" + parts[1].replace("+", "");
+      }
+      if (s.indexOf(".") >= 0) s = s.replace(/0+$/, "").replace(/\.$/, "");
+      return s;
+    }
+    function isNum(v) { return v !== null && v !== undefined && isFinite(v); }
+    // Same rules as calibration.parse_number in Python: 2.5, -3, 1e-3, 10^3, 2x10^-4, 1,000, 2,5
+    function parseNumber(text) {
+      let s = String(text == null ? "" : text).trim().replace(/−/g, "-").replace(/\s+/g, "");
+      if (!s) throw new Error("empty");
+      if (s.indexOf(",") >= 0) s = /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(s) ? s.replace(/,/g, "") : s.replace(/,/g, ".");
+      const NUM = "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)";
+      let m = s.match(new RegExp("^(" + NUM + ")[x×*]10(?:\\^|\\*\\*)([+-]?\\d+)$"));
+      let v;
+      if (m) v = parseFloat(m[1]) * Math.pow(10, parseInt(m[2], 10));
+      else if ((m = s.match(new RegExp("^(" + NUM + ")(?:\\^|\\*\\*)(" + NUM + ")$")))) v = Math.pow(parseFloat(m[1]), parseFloat(m[2]));
+      else if (new RegExp("^" + NUM + "(?:[eE][+-]?\\d+)?$").test(s)) v = parseFloat(s);
+      else throw new Error("not a number");
+      if (!isFinite(v)) throw new Error("not finite");
+      return v;
+    }
+    function localXY(e) {
+      const r = stage.getBoundingClientRect();
+      return [e.clientX - r.left, e.clientY - r.top];
+    }
+    function inForm(e) { return !!(e.target && e.target.closest && e.target.closest("#calib-form")); }
+
+    /* ================================================================
+     * 5. View transform  (world = original image pixels)
+     *    screen = centre + R(rot) * (world - C) * z
+     * ================================================================ */
+    function rad() { return (S.view.rot || 0) * Math.PI / 180; }
+    function worldToScreen(wx, wy) {
+      const t = rad(), c = Math.cos(t), s = Math.sin(t);
+      const dx = (wx - S.view.cx) * S.view.z, dy = (wy - S.view.cy) * S.view.z;
+      return [S.cw / 2 + c * dx - s * dy, S.ch / 2 + s * dx + c * dy];
+    }
+    function screenToWorld(sx, sy) {
+      const t = rad(), c = Math.cos(t), s = Math.sin(t);
+      const dx = (sx - S.cw / 2) / S.view.z, dy = (sy - S.ch / 2) / S.view.z;
+      return [S.view.cx + c * dx + s * dy, S.view.cy - s * dx + c * dy];
+    }
+    function anchor(wx, wy, sx, sy) {           // put world (wx, wy) at screen (sx, sy)
+      const t = rad(), c = Math.cos(t), s = Math.sin(t);
+      const dx = (sx - S.cw / 2) / S.view.z, dy = (sy - S.ch / 2) / S.view.z;
+      S.view.cx = wx - (c * dx + s * dy);
+      S.view.cy = wy - (-s * dx + c * dy);
+    }
+    function applyView(c, v, w, h) {
+      c.translate(w / 2, h / 2);
+      c.rotate((v.rot || 0) * Math.PI / 180);
+      c.scale(v.z, v.z);
+      c.translate(-v.cx, -v.cy);
+    }
+    function fitView() {
+      if (!S.W || !S.H || !S.cw || !S.ch) return;
+      const t = rad(), c = Math.abs(Math.cos(t)), s = Math.abs(Math.sin(t));
+      const bw = S.W * c + S.H * s, bh = S.W * s + S.H * c;
+      const off = S.opts.rulers ? RULER : 0, pad = 14;
+      const aw = Math.max(40, S.cw - off - 2 * pad), ah = Math.max(40, S.ch - off - 2 * pad);
+      S.view.z = clamp(Math.min(aw / bw, ah / bh), MIN_Z, MAX_Z);
+      anchor(S.W / 2, S.H / 2, off + (S.cw - off) / 2, off + (S.ch - off) / 2);
+      S.needsFit = false;
+    }
+    function zoomAt(factor, sx, sy) {
+      const w = screenToWorld(sx, sy);
+      S.view.z = clamp(S.view.z * factor, MIN_Z, MAX_Z);
+      anchor(w[0], w[1], sx, sy);
+      S.needsFit = false;
+      scheduleDraw();
+    }
+    function panBy(dx, dy) {
+      const w = screenToWorld(S.cw / 2 - dx, S.ch / 2 - dy);
+      S.view.cx = w[0]; S.view.cy = w[1];
+      S.needsFit = false;
+    }
+
+    /* ================================================================
+     * 6. Data coordinates (affine calibration sent from Python)
+     * ================================================================ */
+    function toData(px, py) {
+      const T = S.args && S.args.transform;
+      if (!T) return null;
+      const dx = px - T.p0[0], dy = py - T.p0[1];
+      const u = T.A[0][0] * dx + T.A[0][1] * dy + T.uv0[0];
+      const v = T.A[1][0] * dx + T.A[1][1] * dy + T.uv0[1];
+      return [T.xlog ? Math.pow(10, u) : u, T.ylog ? Math.pow(10, v) : v];
+    }
+    function axisDirections() {          // screen directions of the calibrated x / y axes
+      const T = S.args && S.args.transform;
+      let ex = null, ey = null;
+      if (T && T.A_inv) {
+        ex = [T.A_inv[0][0], T.A_inv[1][0]];
+        ey = [T.A_inv[0][1], T.A_inv[1][1]];
+      } else if (S.display && S.display.calib.origin) {
+        const o = S.display.calib.origin, X = S.display.calib.x, Y = S.display.calib.y;
+        if (X) ex = [X[0] - o[0], X[1] - o[1]];
+        if (Y) ey = [Y[0] - o[0], Y[1] - o[1]];
+      }
+      const t = rad(), c = Math.cos(t), s = Math.sin(t);
+      const rot = (d) => (d ? [c * d[0] - s * d[1], s * d[0] + c * d[1]] : null);
+      return [rot(ex) || [1, 0], rot(ey) || [0, 1]];
+    }
+
+    /* ================================================================
+     * 7. Server state + not-yet-acknowledged local actions
+     * ================================================================ */
+    function computeDisplay() {
+      const a = S.args || {};
+      const datasets = (a.datasets || []).map((d) => ({
+        id: d.id, name: d.name, color: d.color,
+        points: (d.points || []).map((p) => ({ id: p.id, x: p.x, y: p.y })),
+      }));
+      const calib = { origin: null, x: null, y: null };
+      if (a.calib) for (const r of ROLE_ORDER) calib[r] = a.calib[r] ? [a.calib[r][0], a.calib[r][1]] : null;
+      const values = Object.assign({ x0: null, y0: null, x1: null, y1: null }, a.calib_values || {});
+      const scales = { x: a.x_scale || "Linear", y: a.y_scale || "Linear" };
+      let target = a.calib_target === undefined ? null : a.calib_target;
+      const roleDone = (r) => !!calib[r] && VALUE_KEYS[r].every((k) => isNum(values[k]));
+      const byId = (id) => datasets.find((d) => d.id === id);
+      for (const act of S.pending) {
+        if (act.type === "add_point") {
+          const d = byId(act.dataset);
+          if (d && !d.points.some((p) => p.id === act.point_id)) d.points.push({ id: act.point_id, x: act.x, y: act.y });
+        } else if (act.type === "move_point") {
+          const d = byId(act.dataset), p = d && d.points.find((q) => q.id === act.point_id);
+          if (p) { p.x = act.x; p.y = act.y; }
+        } else if (act.type === "delete_point") {
+          const d = byId(act.dataset);
+          if (d) d.points = d.points.filter((q) => q.id !== act.point_id);
+        } else if (act.type === "set_calib") {
+          calib[act.role] = [act.x, act.y];
+          if (act.values) Object.assign(values, act.values);
+          if (act.scales) Object.assign(scales, act.scales);
+          if (act.advance) target = ROLE_ORDER.find((r) => !roleDone(r)) || null;
+        } else if (act.type === "clear_calib") {
+          calib[act.role] = null;
+          for (const k of VALUE_KEYS[act.role]) values[k] = null;
+          target = act.role;
+        }
+      }
+      const d = S.drag;
+      if (d && d.type === "point" && d.moved && d.wx !== null) {
+        if (d.hit.kind === "calib") calib[d.hit.role] = [d.wx, d.wy];
+        else {
+          const ds = byId(d.hit.dataset), p = ds && ds.points.find((q) => q.id === d.hit.point_id);
+          if (p) { p.x = d.wx; p.y = d.wy; }
+        }
+      }
+      return { datasets: datasets, calib: calib, values: values, scales: scales, target: target };
+    }
+
+    function calibLabel(role, values) {
+      const v = (k) => (isNum(values[k]) ? fmt(values[k], 6) : "?");
+      if (role === "origin") return "O (" + v("x0") + ", " + v("y0") + ")";
+      if (role === "x") return "X₁  x = " + v("x1");
+      return "Y₁  y = " + v("y1");
+    }
+
+    function hitTest(sx, sy) {
+      const a = S.args, D = computeDisplay();   // always fresh: never trust the last frame
+      if (!a || !S.ready) return null;
+      const radius = (a.marker_size || 5) + 6;
+      if (a.mode === "calibrate") {
+        for (const r of ROLE_ORDER) {
+          const p = D.calib[r];
+          if (!p) continue;
+          const q = worldToScreen(p[0], p[1]);
+          if (Math.hypot(q[0] - sx, q[1] - sy) <= radius + 2) return { kind: "calib", role: r };
+        }
+        return null;
+      }
+      const ds = D.datasets.find((q) => q.id === a.active);
+      if (!ds) return null;
+      let best = null, bestDist = radius;
+      ds.points.forEach((p, i) => {
+        const q = worldToScreen(p.x, p.y), dist = Math.hypot(q[0] - sx, q[1] - sy);
+        if (dist <= bestDist) { best = { kind: "point", dataset: ds.id, point_id: p.id, index: i }; bestDist = dist; }
+      });
+      return best;
+    }
+
+    /* ================================================================
+     * 8. Sending actions to Python
+     * ================================================================ */
+    function enqueue(action) {
+      if (S.disabled || !S.args) return;
+      action.id = uid("a");
+      S.pending.push(action);
+      S.statusMsg = null;
+      send();
+      scheduleDraw();
+    }
+    function send() {
+      if (!S.pending.length) return;
+      Streamlit.setValue({ actions: S.pending.slice(-300), sent: Date.now() });
+      clearTimeout(S.timer);
+      S.timer = setTimeout(retry, 5000);
+    }
+    function retry() {                      // safety net if a batch was never acknowledged
+      if (!S.pending.length) return;
+      if (S.resends >= 3) { setStatus("Waiting for the app to respond…", true); return; }
+      S.resends += 1;
+      send();
+    }
+
+    /* ================================================================
+     * 9. Value form for reference points (Phase 1)
+     * ================================================================ */
+    function openForm(role, wx, wy) {
+      const D = computeDisplay();
+      S.form = { role: role, wx: wx, wy: wy, scales: { x: D.scales.x, y: D.scales.y } };
+      const keys = VALUE_KEYS[role];
+      $("cf-dot").style.background = ROLE[role].color;
+      $("cf-title").textContent = role === "origin" ? "Origin O"
+        : role === "x" ? "X₁ · point on the x-axis" : "Y₁ · point on the y-axis";
+      $("cf-sub").textContent = role === "origin" ? "Type the x and y values where the axes cross."
+        : role === "x" ? "Type its x value (its y value is the origin's y₀)."
+        : "Type its y value (its x value is the origin's x₀).";
+      $("cf-label-a").textContent = VALUE_LABEL[keys[0]] + " =";
+      $("cf-a").value = isNum(D.values[keys[0]]) ? fmt(D.values[keys[0]], 12) : "";
+      $("cf-row-b").hidden = keys.length < 2;
+      if (keys.length > 1) {
+        $("cf-label-b").textContent = VALUE_LABEL[keys[1]] + " =";
+        $("cf-b").value = isNum(D.values[keys[1]]) ? fmt(D.values[keys[1]], 12) : "";
+      }
+      $("cf-scale-x").hidden = role === "y";
+      $("cf-scale-y").hidden = role === "x";
+      updateScaleButtons();
+      $("cf-error").textContent = "";
+      $("cf-ok").textContent = D.calib[role] ? "Save" : "Set point";
+      form.hidden = false;
+      positionForm();
+      setTimeout(() => { try { $("cf-a").focus({ preventScroll: true }); $("cf-a").select(); } catch (e) { /* ignore */ } }, 0);
+      scheduleDraw();
+    }
+
+    function closeForm() {
+      if (!S.form) return;
+      S.form = null;
+      form.hidden = true;
+      $("cf-error").textContent = "";
+      try { stage.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      scheduleDraw();
+    }
+
+    function updateScaleButtons() {
+      if (!S.form) return;
+      form.querySelectorAll("[data-axis]").forEach((b) => {
+        b.classList.toggle("on", S.form.scales[b.dataset.axis] === b.dataset.scale);
+      });
+    }
+
+    function positionForm() {
+      if (!S.form) return;
+      const q = worldToScreen(S.form.wx, S.form.wy);
+      const fw = form.offsetWidth || 270, fh = form.offsetHeight || 210;
+      let x = q[0] + 20, y = q[1] + 20;
+      if (x + fw > S.cw - 6) x = q[0] - fw - 20;
+      if (y + fh > S.ch - 6) y = q[1] - fh - 20;
+      form.style.left = clamp(x, 6, Math.max(6, S.cw - fw - 6)) + "px";
+      form.style.top = clamp(y, 6, Math.max(6, S.ch - fh - 6)) + "px";
+    }
+
+    function formError(message) {
+      $("cf-error").textContent = message;
+      positionForm();
+      return false;
+    }
+
+    function submitForm(e) {
+      if (e) e.preventDefault();
+      const F = S.form;
+      if (!F) return false;
+      const keys = VALUE_KEYS[F.role];
+      const inputs = [$("cf-a"), $("cf-b")];
+      const D = computeDisplay();
+      const values = {};
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i], axis = k[0];
+        let v;
+        try { v = parseNumber(inputs[i].value); }
+        catch (err) { inputs[i].focus(); return formError(VALUE_LABEL[k] + ": type a number, e.g. 0, 2.5, 1e-3 or 10^4."); }
+        if (F.scales[axis] === "Log" && !(v > 0)) {
+          inputs[i].focus();
+          return formError(VALUE_LABEL[k] + " must be greater than 0 on a logarithmic " + axis + "-axis.");
+        }
+        const other = PARTNER[k];
+        if (!keys.includes(other) && isNum(D.values[other]) && Math.abs(D.values[other] - v) < 1e-12) {
+          inputs[i].focus();
+          return formError(VALUE_LABEL[k] + " must be different from " + VALUE_LABEL[other] + " = " + fmt(D.values[other]) + ".");
+        }
+        values[k] = v;
+      }
+      const scales = {};
+      if (F.role !== "y") scales.x = F.scales.x;
+      if (F.role !== "x") scales.y = F.scales.y;
+      enqueue({ type: "set_calib", role: F.role, x: F.wx, y: F.wy, values: values, scales: scales, advance: true });
+      closeForm();
+      return false;
+    }
+
+    form.addEventListener("submit", submitForm);
+    $("cf-cancel").addEventListener("click", closeForm);
+    form.querySelectorAll("[data-axis]").forEach((b) => b.addEventListener("click", () => {
+      if (!S.form) return;
+      S.form.scales[b.dataset.axis] = b.dataset.scale;
+      updateScaleButtons();
+    }));
+    form.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeForm(); }
+      e.stopPropagation();          // typing in the form must not trigger canvas shortcuts
+    });
+    ["pointerdown", "pointerup", "pointermove", "wheel", "contextmenu", "dblclick"].forEach((type) =>
+      form.addEventListener(type, (e) => e.stopPropagation()));
+
+    /* ================================================================
+     * 10. Drawing
+     * ================================================================ */
+    function scheduleDraw() {
+      if (!S.raf) S.raf = requestAnimationFrame(() => { S.raf = 0; draw(); });
+    }
+
+    function line(c, p, q) { c.beginPath(); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]); c.stroke(); }
+
+    function roundRect(c, x, y, w, h, r) {
+      c.beginPath();
+      c.moveTo(x + r, y);
+      c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+      c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+      c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+      c.closePath();
+    }
+
+    function pill(c, text, x, y, bg, fg, align, line) {
+      c.save();
+      c.font = "600 11.5px " + FONT;
+      const w = c.measureText(text).width + 10, h = 18;
+      let left = align === "center" ? x - w / 2 : x;
+      left = clamp(left, 2, S.cw - w - 2);
+      const top = clamp(y - h / 2, 2, S.ch - h - 2);
+      c.fillStyle = bg;
+      roundRect(c, left, top, w, h, 5);
+      c.fill();
+      if (line) { c.lineWidth = 1; c.strokeStyle = line; c.stroke(); }
+      c.fillStyle = fg || "#fff";
+      c.textBaseline = "middle";
+      c.fillText(text, left + 5, top + h / 2 + 0.5);
+      c.restore();
+    }
+
+    function clipSegment(p, q, xmin, ymin, xmax, ymax) {     // Liang-Barsky
+      let t0 = 0, t1 = 1;
+      const dx = q[0] - p[0], dy = q[1] - p[1];
+      const P = [-dx, dx, -dy, dy], Q = [p[0] - xmin, xmax - p[0], p[1] - ymin, ymax - p[1]];
+      for (let i = 0; i < 4; i++) {
+        if (P[i] === 0) { if (Q[i] < 0) return null; continue; }
+        const r = Q[i] / P[i];
+        if (P[i] < 0) { if (r > t1) return null; if (r > t0) t0 = r; }
+        else { if (r < t0) return null; if (r < t1) t1 = r; }
+      }
+      return [[p[0] + t0 * dx, p[1] + t0 * dy], [p[0] + t1 * dx, p[1] + t1 * dy]];
+    }
+
+    function marker(c, x, y, r, color, strong) {
+      c.beginPath(); c.arc(x, y, r, 0, 2 * Math.PI);
+      c.fillStyle = hexA(color, strong ? 0.28 : 0.18); c.fill();
+      c.lineWidth = 4; c.strokeStyle = "rgba(255,255,255,0.92)"; c.stroke();
+      c.lineWidth = 2; c.strokeStyle = color; c.stroke();
+      c.beginPath(); c.arc(x, y, strong ? 1.9 : 1.5, 0, 2 * Math.PI);
+      c.fillStyle = color; c.fill();
+    }
+
+    function crossLines(c, x, y, len, gap) {
+      c.beginPath();
+      c.moveTo(x - len, y); c.lineTo(x - gap, y);
+      c.moveTo(x + gap, y); c.lineTo(x + len, y);
+      c.moveTo(x, y - len); c.lineTo(x, y - gap);
+      c.moveTo(x, y + gap); c.lineTo(x, y + len);
+      c.stroke();
+    }
+
+    function draw() {
+      if (!S.cw || !S.ch) return;
+      const a = S.args || {};
+      const D = computeDisplay();
+      S.display = D;
+      ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+      ctx.clearRect(0, 0, S.cw, S.ch);
+      emptyEl.style.display = S.ready ? "none" : "flex";
+      if (S.ready) {
+        drawImage();
+        if (S.opts.grid && a.grid) drawGrid(a.grid);
+        drawCalibAxes(D);
+        drawPoints(D, a);
+        drawCalibMarkers(D, a);
+        drawPendingReference();
+        drawCrosshair(D, a);
+        if (S.opts.rulers) drawRulers();
+      }
+      drawLoupe(D, a);
+      updateReadout(a);
+      updateTooltip(D, a);
+      updateChrome(D, a);
+      positionForm();
+      zoomLabel.textContent = Math.round(S.view.z * 100) + "%";
+    }
+
+    function drawImage() {
+      ctx.save();
+      applyView(ctx, S.view, S.cw, S.ch);
+      ctx.shadowColor = "rgba(38,35,29,0.22)";
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, S.W, S.H);
+      ctx.shadowColor = "transparent";
+      ctx.imageSmoothingEnabled = S.view.z < 2.5;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(S.img, 0, 0, S.W, S.H);
+      ctx.restore();
+    }
+
+    function drawGrid(grid) {
+      const off = S.opts.rulers && Math.abs(S.view.rot) < 0.01 ? RULER : 0;
+      ctx.save();
+      ctx.lineWidth = 1;
+      for (const axis of ["x", "y"]) {
+        for (const g of grid[axis] || []) {
+          const seg = clipSegment(worldToScreen(g.p1[0], g.p1[1]), worldToScreen(g.p2[0], g.p2[1]), off, off, S.cw, S.ch);
+          if (!seg) continue;
+          ctx.strokeStyle = g.major ? GRID.major : GRID.minor;
+          ctx.setLineDash(g.major ? [] : [3, 4]);
+          line(ctx, seg[0], seg[1]);
+          if (g.major && g.label) {
+            if (axis === "x") {
+              const end = seg[0][1] > seg[1][1] ? seg[0] : seg[1];
+              pill(ctx, g.label, end[0], end[1] - 13, GRID.label, GRID.labelInk, "center", GRID.labelLine);
+            } else {
+              const end = seg[0][0] < seg[1][0] ? seg[0] : seg[1];
+              pill(ctx, g.label, end[0] + 4, end[1], GRID.label, GRID.labelInk, null, GRID.labelLine);
+            }
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawCalibAxes(D) {
+      const o = D.calib.origin;
+      if (!o) return;
+      const A = worldToScreen(o[0], o[1]);
+      for (const r of ["x", "y"]) {
+        const p = D.calib[r];
+        if (!p) continue;
+        const B = worldToScreen(p[0], p[1]);
+        const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy) || 1;
+        const ext = 1e5;
+        const seg = clipSegment([A[0] - dx / L * ext, A[1] - dy / L * ext], [A[0] + dx / L * ext, A[1] + dy / L * ext], 0, 0, S.cw, S.ch);
+        ctx.save();
+        ctx.strokeStyle = hexA(ROLE[r].color, 0.35);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 5]);
+        if (seg) line(ctx, seg[0], seg[1]);
+        ctx.setLineDash([8, 5]);
+        ctx.strokeStyle = hexA(ROLE[r].color, 0.9);
+        ctx.lineWidth = 2;
+        line(ctx, A, B);
+        ctx.restore();
+      }
+    }
+
+    function drawPoints(D, a) {
+      const r = a.marker_size || 5;
+      const digitizing = a.mode === "digitize";
+      const order = D.datasets.slice().sort((p, q) => (p.id === a.active) - (q.id === a.active));
+      for (const ds of order) {
+        const active = digitizing && ds.id === a.active;
+        ctx.globalAlpha = digitizing ? (active ? 1 : 0.55) : 0.5;
+        ds.points.forEach((p, i) => {
+          const q = worldToScreen(p.x, p.y);
+          if (q[0] < -30 || q[1] < -30 || q[0] > S.cw + 30 || q[1] > S.ch + 30) return;
+          const hovered = S.hoverHit && S.hoverHit.kind === "point" && S.hoverHit.point_id === p.id;
+          marker(ctx, q[0], q[1], hovered ? r + 3 : r, ds.color, active);
+          if (S.opts.labels) {
+            ctx.save();
+            ctx.font = "700 11px " + FONT;
+            ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,0.95)";
+            ctx.strokeText(String(i + 1), q[0] + r + 3, q[1] - r - 2);
+            ctx.fillStyle = ds.color;
+            ctx.fillText(String(i + 1), q[0] + r + 3, q[1] - r - 2);
+            ctx.restore();
+          }
+        });
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawCalibMarkers(D, a) {
+      const calibrating = a.mode === "calibrate";
+      for (const r of ROLE_ORDER) {
+        const p = D.calib[r];
+        if (!p) continue;
+        const q = worldToScreen(p[0], p[1]), st = ROLE[r];
+        const hovered = S.hoverHit && S.hoverHit.kind === "calib" && S.hoverHit.role === r;
+        const editing = S.form && S.form.role === r;
+        ctx.save();
+        ctx.globalAlpha = editing ? 0.35 : (calibrating ? 1 : 0.75);
+        ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,0.92)";
+        crossLines(ctx, q[0], q[1], 13, 3);
+        ctx.lineWidth = 1.6; ctx.strokeStyle = st.color;
+        crossLines(ctx, q[0], q[1], 13, 3);
+        ctx.beginPath(); ctx.arc(q[0], q[1], hovered ? 9 : 7, 0, 2 * Math.PI);
+        ctx.lineWidth = 2; ctx.stroke();
+        pill(ctx, calibLabel(r, D.values), q[0] + 12, q[1] - 14, st.color, "#fff");
+        ctx.restore();
+      }
+    }
+
+    function drawPendingReference() {             // the point whose value is being typed
+      if (!S.form) return;
+      const q = worldToScreen(S.form.wx, S.form.wy), color = ROLE[S.form.role].color;
+      ctx.save();
+      ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,0.95)";
+      crossLines(ctx, q[0], q[1], 16, 3);
+      ctx.lineWidth = 2; ctx.strokeStyle = color;
+      crossLines(ctx, q[0], q[1], 16, 3);
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.arc(q[0], q[1], 10, 0, 2 * Math.PI); ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawCrosshair(D, a) {
+      const h = S.hover;
+      if (!h || (S.drag && S.drag.type === "pan") || S.pinch) return;
+      let color = ink().text;
+      if (a.mode === "calibrate") {
+        const role = S.form ? S.form.role : D.target;
+        color = role ? ROLE[role].color : ink().muted;
+      } else {
+        const ds = D.datasets.find((q) => q.id === a.active);
+        if (ds) color = ds.color;
+      }
+      const dirs = axisDirections();
+      ctx.save();
+      ctx.strokeStyle = hexA(color, 0.6);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      for (const d of dirs) {
+        const L = Math.hypot(d[0], d[1]) || 1, ux = d[0] / L, uy = d[1] / L, ext = 1e5;
+        const seg = clipSegment([h.sx - ux * ext, h.sy - uy * ext], [h.sx + ux * ext, h.sy + uy * ext], 0, 0, S.cw, S.ch);
+        if (seg) line(ctx, seg[0], seg[1]);
+      }
+      ctx.restore();
+    }
+
+    function niceStep(raw) {
+      const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+      for (const m of [1, 2, 5, 10]) if (raw <= m * mag) return m * mag;
+      return 10 * mag;
+    }
+
+    function drawRulers() {
+      if (Math.abs(S.view.rot) > 0.01) return;      // rulers only make sense unrotated
+      const step = niceStep(70 / S.view.z), minor = step / 5;
+      const K = ink(), bg = K.ruler;
+      ctx.save();
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, S.cw, RULER);
+      ctx.fillRect(0, 0, RULER, S.ch);
+      ctx.strokeStyle = K.rule;
+      ctx.lineWidth = 1;
+      line(ctx, [0, RULER + 0.5], [S.cw, RULER + 0.5]);
+      line(ctx, [RULER + 0.5, 0], [RULER + 0.5, S.ch]);
+      ctx.fillStyle = K.text2;
+      ctx.strokeStyle = hexA(K.text2, 0.75);
+      ctx.font = "10px " + FONT;
+      ctx.textBaseline = "top";
+      const x0 = screenToWorld(RULER, 0)[0], x1 = screenToWorld(S.cw, 0)[0];
+      for (let v = Math.ceil(x0 / minor) * minor; v <= x1; v += minor) {
+        const sx = worldToScreen(v, 0)[0];
+        const major = Math.abs(v / step - Math.round(v / step)) < 1e-6;
+        line(ctx, [sx + 0.5, RULER], [sx + 0.5, RULER - (major ? 9 : 4)]);
+        if (major) ctx.fillText(String(Math.round(v * 100) / 100), sx + 3, 2);
+      }
+      const y0 = screenToWorld(0, RULER)[1], y1 = screenToWorld(0, S.ch)[1];
+      for (let v = Math.ceil(y0 / minor) * minor; v <= y1; v += minor) {
+        const sy = worldToScreen(0, v)[1];
+        const major = Math.abs(v / step - Math.round(v / step)) < 1e-6;
+        line(ctx, [RULER, sy + 0.5], [RULER - (major ? 9 : 4), sy + 0.5]);
+        if (major) {
+          ctx.save();
+          ctx.translate(2, sy - 3);
+          ctx.rotate(-Math.PI / 2);
+          ctx.fillText(String(Math.round(v * 100) / 100), 0, 0);
+          ctx.restore();
+        }
+      }
+      if (S.hover) {                       // cursor position on the rulers
+        ctx.strokeStyle = ROLE.x.color;
+        ctx.lineWidth = 1.5;
+        line(ctx, [S.hover.sx, 0], [S.hover.sx, RULER]);
+        line(ctx, [0, S.hover.sy], [RULER, S.hover.sy]);
+      }
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, RULER, RULER);
+      ctx.fillStyle = K.muted;
+      ctx.font = "600 9px " + FONT;
+      ctx.fillText("px", 4, 5);
+      ctx.restore();
+    }
+
+    /* The loupe is either FIXED (default: stays where the user dragged it) or
+     * FOLLOWS the cursor.  The fixed position is stored as a fraction of the
+     * free space (0..1 in x and y), so it stays sensible when the canvas is
+     * resized, and it is remembered in the browser. */
+    function loupeBounds() {
+      const off = S.opts.rulers && Math.abs(S.view.rot) < 0.01 ? RULER : 0, m = 8;
+      const minX = off + m, minY = off + m + GRIP_RISE;    // room for the handle on top
+      return { minX: minX, minY: minY,
+               maxX: Math.max(minX, S.cw - loupeSize() - m), maxY: Math.max(minY, S.ch - loupeSize() - m) };
+    }
+    function fixedLoupeXY() {
+      const b = loupeBounds(), p = S.opts.loupePos || { rx: 1, ry: 1 };   // default: bottom-right
+      return [b.minX + clamp(p.rx, 0, 1) * (b.maxX - b.minX), b.minY + clamp(p.ry, 0, 1) * (b.maxY - b.minY)];
+    }
+    function setFixedLoupeXY(x, y) {
+      const b = loupeBounds();
+      S.opts.loupePos = {
+        rx: b.maxX > b.minX ? clamp((x - b.minX) / (b.maxX - b.minX), 0, 1) : 0,
+        ry: b.maxY > b.minY ? clamp((y - b.minY) / (b.maxY - b.minY), 0, 1) : 0,
+      };
+    }
+    function loupeIsFixed() { return S.opts.loupeMode !== "follow"; }
+
+    function drawLoupe(D, a) {
+      const fixed = loupeIsFixed();
+      const panning = S.drag && S.drag.type === "pan";
+      const h = S.hover || (fixed ? S.lastHover : null);
+      const show = S.opts.loupe && S.ready && !S.pinch && (fixed || !!(S.hover && !panning));
+      loupe.classList.toggle("fixed", fixed);
+      if (!show) { loupe.style.display = "none"; loupeGrip.hidden = true; return; }
+      const size = loupeSize(), dpr = S.dpr;
+      if (loupe.width !== Math.round(size * dpr)) {
+        loupe.width = Math.round(size * dpr); loupe.height = Math.round(size * dpr);
+        loupe.style.width = size + "px"; loupe.style.height = size + "px";
+      }
+      let lx, ly;
+      if (fixed) {
+        [lx, ly] = fixedLoupeXY();
+      } else {
+        lx = h.sx + 26; ly = h.sy - size - 26;
+        if (ly < 4) ly = h.sy + 26;
+        if (lx + size > S.cw - 4) lx = h.sx - size - 26;
+      }
+      loupe.style.left = lx + "px";
+      loupe.style.top = ly + "px";
+      loupe.style.display = "block";
+      // The loupe itself lets every click through to the image underneath (so it can
+      // never block a point in a corner of the plot); only this small handle moves it.
+      loupeGrip.hidden = !fixed;
+      if (fixed) {
+        loupeGrip.style.left = (lx + size / 2 - 19) + "px";
+        loupeGrip.style.top = (ly - GRIP_RISE) + "px";
+      }
+
+      if (!h) {                          // fixed loupe before the cursor has been on the image
+        lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        lctx.clearRect(0, 0, size, size);
+        lctx.beginPath(); lctx.arc(size / 2, size / 2, size / 2 - 1.5, 0, 2 * Math.PI);
+        lctx.fillStyle = ink().well; lctx.fill();
+        lctx.lineWidth = 3; lctx.strokeStyle = ink().paper; lctx.stroke();
+        lctx.lineWidth = 1; lctx.strokeStyle = ink().outline; lctx.stroke();
+        lctx.fillStyle = ink().text2;
+        lctx.font = "600 12px " + FONT; lctx.textAlign = "center";
+        lctx.fillText("Magnifier", size / 2, size / 2 - 8);
+        lctx.font = "11px " + FONT;
+        lctx.fillText("hover the image", size / 2, size / 2 + 8);
+        if (size >= 150) lctx.fillText("drag the handle to move", size / 2, size / 2 + 22);
+        lctx.textAlign = "start";
+        return;
+      }
+
+      const zl = clamp(S.view.z * 4, 1, 64);
+      const lv = { z: zl, cx: h.wx, cy: h.wy, rot: S.view.rot };
+      const t = (lv.rot || 0) * Math.PI / 180, cs = Math.cos(t), sn = Math.sin(t);
+      const toL = (wx, wy) => {
+        const dx = (wx - lv.cx) * zl, dy = (wy - lv.cy) * zl;
+        return [size / 2 + cs * dx - sn * dy, size / 2 + sn * dx + cs * dy];
+      };
+      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lctx.clearRect(0, 0, size, size);
+      lctx.save();
+      lctx.beginPath(); lctx.arc(size / 2, size / 2, size / 2 - 1, 0, 2 * Math.PI); lctx.clip();
+      lctx.fillStyle = ink().well; lctx.fillRect(0, 0, size, size);
+      lctx.save();
+      applyView(lctx, lv, size, size);
+      lctx.fillStyle = "#fff"; lctx.fillRect(0, 0, S.W, S.H);
+      lctx.imageSmoothingEnabled = zl < 2.5;
+      lctx.drawImage(S.img, 0, 0, S.W, S.H);
+      lctx.restore();
+      for (const ds of D.datasets) {
+        for (const p of ds.points) {
+          const q = toL(p.x, p.y);
+          if (q[0] < -12 || q[1] < -12 || q[0] > size + 12 || q[1] > size + 12) continue;
+          marker(lctx, q[0], q[1], 5, ds.color, ds.id === a.active);
+        }
+      }
+      for (const r of ROLE_ORDER) {
+        const p = D.calib[r];
+        if (!p) continue;
+        const q = toL(p[0], p[1]);
+        lctx.strokeStyle = ROLE[r].color; lctx.lineWidth = 1.5;
+        crossLines(lctx, q[0], q[1], 12, 3);
+      }
+      lctx.strokeStyle = hexA(ROLE.x.color, 0.95);
+      lctx.lineWidth = 1;
+      crossLines(lctx, size / 2, size / 2, size, 5);
+      lctx.restore();
+      lctx.beginPath(); lctx.arc(size / 2, size / 2, size / 2 - 1.5, 0, 2 * Math.PI);
+      lctx.lineWidth = 3; lctx.strokeStyle = ink().paper; lctx.stroke();
+      lctx.lineWidth = 1; lctx.strokeStyle = ink().outline; lctx.stroke();
+      lctx.font = "600 10px " + FONT; lctx.fillStyle = "rgba(38,35,29,0.75)";
+      lctx.fillText("×" + (zl >= 10 ? Math.round(zl) : zl.toFixed(1)), size / 2 - 10, size - 10);
+    }
+
+    /* ================================================================
+     * 11. HTML overlays (readout, tooltip, toolbar text)
+     * ================================================================ */
+    function updateReadout(a) {
+      const h = S.hover;
+      if (!h || !S.ready) { readout.style.display = "none"; return; }
+      readout.style.display = "block";
+      const inside = h.wx >= 0 && h.wy >= 0 && h.wx <= S.W && h.wy <= S.H;
+      const data = toData(h.wx, h.wy);
+      let html = '<div><span class="k">px</span> ' + h.wx.toFixed(1) + ", " + h.wy.toFixed(1) +
+        (inside ? "" : " <em>outside image</em>") + "</div>";
+      if (data) {
+        html += '<div><span class="k">' + escapeHtml(a.x_label || "x") + "</span> " + fmt(data[0], a.sig) +
+          ' &nbsp; <span class="k">' + escapeHtml(a.y_label || "y") + "</span> " + fmt(data[1], a.sig) + "</div>";
+      } else {
+        html += '<div class="muted">data values appear once the 3 reference points have values</div>';
+      }
+      readout.innerHTML = html;
+    }
+
+    function updateTooltip(D, a) {
+      const hit = S.hoverHit, h = S.hover;
+      if (!hit || !h || S.drag || S.form) { tooltip.style.display = "none"; return; }
+      let html = "";
+      if (hit.kind === "point") {
+        const ds = D.datasets.find((q) => q.id === hit.dataset);
+        const idx = ds ? ds.points.findIndex((p) => p.id === hit.point_id) : -1;
+        if (idx < 0) { tooltip.style.display = "none"; return; }
+        const p = ds.points[idx], v = toData(p.x, p.y);
+        html = "<b>" + escapeHtml(ds.name) + "</b> · point " + (idx + 1) + "<br>" +
+          (v ? escapeHtml(a.x_label || "x") + " = " + fmt(v[0], a.sig) + ", " + escapeHtml(a.y_label || "y") + " = " + fmt(v[1], a.sig) + "<br>" : "") +
+          '<span class="muted">drag to move · right-click to delete</span>';
+      } else {
+        html = "<b>" + escapeHtml(calibLabel(hit.role, D.values)) + "</b>" +
+          '<br><span class="muted">click to edit the value · drag to move · right-click to clear</span>';
+      }
+      tooltip.innerHTML = html;
+      tooltip.style.display = "block";
+      const tw = tooltip.offsetWidth, th = tooltip.offsetHeight;
+      let x = h.sx + 16, y = h.sy + 16;
+      if (x + tw > S.cw - 4) x = h.sx - tw - 16;
+      if (y + th > S.ch - 4) y = h.sy - th - 16;
+      tooltip.style.left = Math.max(4, x) + "px";
+      tooltip.style.top = Math.max(4, y) + "px";
+    }
+
+    function setStatus(msg, warn) {
+      S.statusMsg = msg;
+      S.statusWarn = !!warn;
+      scheduleDraw();
+    }
+
+    // The toolbar says what a click does now; the phase itself is shown once,
+    // by the phase switch above the canvas.
+    function updateChrome(D, a) {
+      const calibrating = a.mode === "calibrate";
+      let hint = "", color = "";
+      const active = D.datasets.find((q) => q.id === a.active);
+      if (calibrating) {
+        if (S.form) { hint = "Type the value of " + ROLE[S.form.role].tag + " and press Enter"; color = ROLE[S.form.role].color; }
+        else if (D.target) { hint = "Click " + ROLE[D.target].tag + ": " + ROLE[D.target].what; color = ROLE[D.target].color; }
+        else hint = "All three reference points are placed and valued";
+      } else if (active) {
+        const n = active.points.length;
+        hint = "Adding to “" + active.name + "” · " + n + (n === 1 ? " point" : " points");
+        color = active.color;
+      }
+      hintEl.textContent = hint;
+      hintEl.style.setProperty("--hint", color || "var(--muted)");
+
+      let status = S.statusMsg;
+      if (!status) {
+        if (calibrating) {
+          status = S.form ? "Click elsewhere on the image to move the point before confirming."
+            : D.target ? "Zoom in for precision, click the point, then type its value. Click a placed point to edit its value."
+            : "Click a reference point to edit its value, drag it to move it, or continue to Phase 2.";
+        } else {
+          status = "Click on the curve to add a point. Values update live as you hover.";
+        }
+      }
+      statusEl.textContent = status;
+      statusEl.className = "status" + (S.statusWarn && S.statusMsg ? " warn" : "");
+      $("btn-undo").disabled = !a.can_undo && !S.pending.length;
+      $("btn-redo").disabled = !a.can_redo;
+    }
+
+    /* ================================================================
+     * 12. Pointer, wheel and keyboard interaction
+     * ================================================================ */
+    function handleClick(sx, sy) {
+      const a = S.args;
+      if (!a || !S.ready) return;
+      const w = screenToWorld(sx, sy);
+      if (w[0] < 0 || w[1] < 0 || w[0] > S.W || w[1] > S.H) { setStatus("Click inside the image.", true); return; }
+      if (a.mode === "calibrate") {
+        if (S.form) {                      // move the point whose value is being typed
+          S.form.wx = w[0]; S.form.wy = w[1];
+          scheduleDraw();
+          try { $("cf-a").focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+          return;
+        }
+        // computed fresh (includes clicks not yet acknowledged), not from the last drawn frame
+        const role = computeDisplay().target;
+        if (!role) { setStatus("All three reference points are placed. Click one to edit its value, drag it to move it, or use the buttons above the canvas to re-place one.", true); return; }
+        openForm(role, w[0], w[1]);
+      } else {
+        if (!a.active) return;
+        enqueue({ type: "add_point", dataset: a.active, point_id: uid("p"), x: w[0], y: w[1] });
+      }
+    }
+
+    function onPointerDown(e) {
+      if (!S.ready || S.disabled || inForm(e)) return;
+      stage.focus({ preventScroll: true });
+      const p = localXY(e);
+      S.pointers.set(e.pointerId, p);
+      try { stage.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      if (S.pointers.size === 2) {
+        const pts = Array.from(S.pointers.values());
+        S.pinch = { dist: Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]),
+                    mid: [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2] };
+        S.drag = null;
+        return;
+      }
+      if (e.button === 2) return;
+      if (e.button === 1 || S.space) {
+        e.preventDefault();
+        S.drag = { type: "pan", start: p, last: p, moved: true };
+        stage.classList.add("panning");
+        return;
+      }
+      if (e.button !== 0) return;
+      const hit = e.shiftKey || S.form ? null : hitTest(p[0], p[1]);
+      S.drag = hit ? { type: "point", hit: hit, start: p, moved: false, wx: null, wy: null }
+                   : { type: "click", start: p, last: p, moved: false };
+    }
+
+    function onPointerMove(e) {
+      if (inForm(e)) return;
+      const p = localXY(e);
+      if (S.pointers.has(e.pointerId)) S.pointers.set(e.pointerId, p);
+      if (S.pinch && S.pointers.size === 2) {
+        const pts = Array.from(S.pointers.values());
+        const dist = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+        const mid = [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2];
+        if (S.pinch.dist > 0) zoomAt(dist / S.pinch.dist, mid[0], mid[1]);
+        panBy(mid[0] - S.pinch.mid[0], mid[1] - S.pinch.mid[1]);
+        S.pinch = { dist: dist, mid: mid };
+        scheduleDraw();
+        return;
+      }
+      const w = screenToWorld(p[0], p[1]);
+      S.hover = { sx: p[0], sy: p[1], wx: w[0], wy: w[1] };
+      S.lastHover = S.hover;
+      const d = S.drag;
+      if (d) {
+        if (!d.moved && Math.hypot(p[0] - d.start[0], p[1] - d.start[1]) > CLICK_SLOP) {
+          d.moved = true;
+          if (d.type === "click") { d.type = "pan"; stage.classList.add("panning"); }
+        }
+        if (d.type === "pan" && d.moved) { panBy(p[0] - d.last[0], p[1] - d.last[1]); d.last = p; }
+        else if (d.type === "point" && d.moved) { d.wx = clamp(w[0], 0, S.W); d.wy = clamp(w[1], 0, S.H); }
+      } else {
+        S.hoverHit = S.form ? null : hitTest(p[0], p[1]);
+        stage.classList.toggle("over-point", !!S.hoverHit);
+      }
+      scheduleDraw();
+    }
+
+    function onPointerUp(e) {
+      S.pointers.delete(e.pointerId);
+      try { stage.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      if (S.pinch) { if (S.pointers.size < 2) S.pinch = null; S.drag = null; return; }
+      const d = S.drag;
+      S.drag = null;
+      stage.classList.remove("panning");
+      if (!d) return;
+      const p = localXY(e);
+      if (d.type === "click" && !d.moved) handleClick(p[0], p[1]);
+      else if (d.type === "point") {
+        if (d.moved && d.wx !== null) {
+          if (d.hit.kind === "calib") enqueue({ type: "set_calib", role: d.hit.role, x: d.wx, y: d.wy, advance: false });
+          else enqueue({ type: "move_point", dataset: d.hit.dataset, point_id: d.hit.point_id, x: d.wx, y: d.wy });
+        } else if (!d.moved) {
+          if (d.hit.kind === "calib") {
+            const pt = computeDisplay().calib[d.hit.role];
+            if (pt) openForm(d.hit.role, pt[0], pt[1]);
+          } else {
+            setStatus("Point " + (d.hit.index + 1) + " selected: drag to move, right-click to delete, Shift+click to add a new point here.");
+          }
+        }
+      }
+      scheduleDraw();
+    }
+
+    function onPointerCancel(e) {
+      S.pointers.delete(e.pointerId);
+      S.pinch = null;
+      S.drag = null;
+      stage.classList.remove("panning");
+      scheduleDraw();
+    }
+
+    function onContextMenu(e) {
+      if (inForm(e)) return;
+      e.preventDefault();
+      if (!S.ready || S.disabled || S.form) return;
+      const p = localXY(e);
+      const hit = hitTest(p[0], p[1]);
+      if (!hit) return;
+      if (hit.kind === "point") enqueue({ type: "delete_point", dataset: hit.dataset, point_id: hit.point_id });
+      else enqueue({ type: "clear_calib", role: hit.role });
+      S.hoverHit = null;
+    }
+
+    let hintTimer = null;
+    function flashHint(text) {
+      const el = $("wheel-hint");
+      el.textContent = text;
+      el.classList.add("show");
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => el.classList.remove("show"), 1400);
+    }
+
+    function onWheel(e) {
+      if (!S.ready || inForm(e)) return;
+      // Zoom only when the canvas is in use (document.hasFocus() is true after any click
+      // or drag inside this component) or with Ctrl/Cmd held; otherwise the wheel
+      // scrolls the Streamlit page as usual.
+      const engaged = e.ctrlKey || e.metaKey || document.hasFocus();
+      if (!engaged) { flashHint("Hold Ctrl, or drag the image once, to zoom with the mouse wheel"); return; }
+      e.preventDefault();
+      const p = localXY(e);
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 16; else if (e.deltaMode === 2) dy *= S.ch;
+      zoomAt(Math.exp(-dy * 0.0015), p[0], p[1]);
+    }
+
+    function deleteHovered() {
+      const hit = S.hoverHit;
+      if (!hit) return false;
+      if (hit.kind === "point") enqueue({ type: "delete_point", dataset: hit.dataset, point_id: hit.point_id });
+      else enqueue({ type: "clear_calib", role: hit.role });
+      S.hoverHit = null;
+      return true;
+    }
+
+    function onKeyDown(e) {
+      if (inForm(e)) return;
+      const k = e.key, mod = e.ctrlKey || e.metaKey;
+      if (mod && (k === "z" || k === "Z")) { e.preventDefault(); enqueue({ type: e.shiftKey ? "redo" : "undo" }); return; }
+      if (mod && (k === "y" || k === "Y")) { e.preventDefault(); enqueue({ type: "redo" }); return; }
+      if (mod) return;
+      let handled = true;
+      if (k === "+" || k === "=") zoomAt(1.25, S.cw / 2, S.ch / 2);
+      else if (k === "-" || k === "_") zoomAt(0.8, S.cw / 2, S.ch / 2);
+      else if (k === "0") { fitView(); scheduleDraw(); }
+      else if (k === "1") actualSize();
+      else if (k === "ArrowLeft") panBy(e.shiftKey ? 200 : 50, 0);
+      else if (k === "ArrowRight") panBy(e.shiftKey ? -200 : -50, 0);
+      else if (k === "ArrowUp") panBy(0, e.shiftKey ? 200 : 50);
+      else if (k === "ArrowDown") panBy(0, e.shiftKey ? -200 : -50);
+      else if (k === "Delete" || k === "Backspace") handled = deleteHovered();
+      else if (k === " ") { S.space = true; stage.classList.add("panning"); }
+      else if (k === "Escape") { if (S.form) closeForm(); S.drag = null; stage.classList.remove("panning"); }
+      else handled = false;
+      if (handled) { e.preventDefault(); scheduleDraw(); }
+    }
+
+    function onKeyUp(e) {
+      if (e.key === " ") { S.space = false; stage.classList.remove("panning"); }
+    }
+
+    function actualSize() {
+      const w = screenToWorld(S.cw / 2, S.ch / 2);
+      S.view.z = 1;
+      anchor(w[0], w[1], S.cw / 2, S.ch / 2);
+      S.needsFit = false;
+      scheduleDraw();
+    }
+
+    stage.addEventListener("pointerdown", onPointerDown);
+    stage.addEventListener("pointermove", onPointerMove);
+    stage.addEventListener("pointerup", onPointerUp);
+    stage.addEventListener("pointercancel", onPointerCancel);
+    stage.addEventListener("pointerleave", () => {
+      if (S.drag || S.pointers.size) return;
+      S.hover = null; S.hoverHit = null;
+      stage.classList.remove("over-point");
+      scheduleDraw();
+    });
+    stage.addEventListener("contextmenu", onContextMenu);
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    stage.addEventListener("keydown", onKeyDown);
+    stage.addEventListener("keyup", onKeyUp);
+    stage.addEventListener("blur", () => { S.space = false; stage.classList.remove("panning"); });
+
+    $("btn-zoom-in").addEventListener("click", () => zoomAt(1.25, S.cw / 2, S.ch / 2));
+    $("btn-zoom-out").addEventListener("click", () => zoomAt(0.8, S.cw / 2, S.ch / 2));
+    $("btn-fit").addEventListener("click", () => { fitView(); scheduleDraw(); });
+    $("btn-actual").addEventListener("click", actualSize);
+    $("btn-undo").addEventListener("click", () => enqueue({ type: "undo" }));
+    $("btn-redo").addEventListener("click", () => enqueue({ type: "redo" }));
+    for (const k of OPT_KEYS) {
+      const el = $("opt-" + k);
+      el.checked = !!S.opts[k];
+      el.addEventListener("change", () => { S.opts[k] = el.checked; saveOpts(); scheduleDraw(); });
+    }
+
+    /* Loupe position: "fixed" (drag it anywhere) or "follow" (moves with the cursor). */
+    const loupeModeSelect = $("opt-loupe-mode");
+    loupeModeSelect.value = loupeIsFixed() ? "fixed" : "follow";
+    loupeModeSelect.addEventListener("change", () => {
+      S.opts.loupeMode = loupeModeSelect.value;
+      saveOpts();
+      scheduleDraw();
+    });
+
+    // Dragging the fixed loupe by its handle. The handle's events never reach the
+    // canvas underneath, so grabbing it can't add a point. The loupe body itself is
+    // click-through: clicking on it places a point at that spot of the image, which
+    // the loupe shows magnified while the cursor is over it.
+    loupeGrip.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      if (!loupeIsFixed() || e.button !== 0) return;
+      e.preventDefault();
+      const r = stage.getBoundingClientRect(), xy = fixedLoupeXY();
+      S.loupeDrag = { dx: e.clientX - r.left - xy[0], dy: e.clientY - r.top - xy[1] };
+      try { loupeGrip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      loupeGrip.classList.add("dragging");
+      loupe.classList.add("dragging");
+    });
+    loupeGrip.addEventListener("pointermove", (e) => {
+      e.stopPropagation();
+      if (!S.loupeDrag) return;
+      const r = stage.getBoundingClientRect();
+      setFixedLoupeXY(e.clientX - r.left - S.loupeDrag.dx, e.clientY - r.top - S.loupeDrag.dy);
+      scheduleDraw();
+    });
+    const endLoupeDrag = (e) => {
+      e.stopPropagation();
+      if (!S.loupeDrag) return;
+      S.loupeDrag = null;
+      try { loupeGrip.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      loupeGrip.classList.remove("dragging");
+      loupe.classList.remove("dragging");
+      saveOpts();                          // remember the new position
+      scheduleDraw();
+    };
+    loupeGrip.addEventListener("pointerup", endLoupeDrag);
+    loupeGrip.addEventListener("pointercancel", endLoupeDrag);
+    loupeGrip.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      S.opts.loupePos = null;              // back to the default corner
+      saveOpts();
+      scheduleDraw();
+    });
+    ["click", "contextmenu", "wheel"].forEach((type) => loupeGrip.addEventListener(type, (e) => {
+      e.stopPropagation();
+      if (type === "contextmenu") e.preventDefault();
+    }));
+
+    /* ================================================================
+     * 13. Layout, theme and messages from Streamlit
+     * ================================================================ */
+    function resize() {
+      const rect = stage.getBoundingClientRect();
+      const cw = Math.max(1, Math.round(rect.width)), ch = Math.max(1, Math.round(rect.height));
+      const dpr = window.devicePixelRatio || 1;
+      if (cw === S.cw && ch === S.ch && dpr === S.dpr) return;
+      const keep = S.cw && S.ch && !S.needsFit ? screenToWorld(S.cw / 2, S.ch / 2) : null;
+      S.cw = cw; S.ch = ch; S.dpr = dpr;
+      canvas.width = Math.round(cw * dpr);
+      canvas.height = Math.round(ch * dpr);
+      canvas.style.width = cw + "px";
+      canvas.style.height = ch + "px";
+      if (S.needsFit) fitView(); else if (keep) anchor(keep[0], keep[1], cw / 2, ch / 2);
+      scheduleDraw();
+    }
+
+    function reportHeight() {
+      Streamlit.setFrameHeight(app.getBoundingClientRect().height + 2);
+    }
+
+    // The colours of both themes live in style.css (light by default,
+    // html[data-theme="dark"] for the app's dark mode), so they match the page.
+    function applyTheme(theme, dark) {
+      S.dark = !!dark || !!(theme && theme.base === "dark");
+      document.documentElement.dataset.theme = S.dark ? "dark" : "light";
+    }
+
+    function loadImage(args) {
+      const key = args.image_key;
+      S.imgKey = key;
+      const img = new Image();
+      img.onload = () => {
+        if (S.imgKey !== key) return;
+        const sizeChanged = S.W !== args.width || S.H !== args.height;
+        S.img = img;
+        S.W = args.width;
+        S.H = args.height;
+        S.ready = true;
+        if (sizeChanged) S.needsFit = true;
+        if (S.needsFit) fitView();
+        scheduleDraw();
+      };
+      img.onerror = () => setStatus("The image could not be displayed.", true);
+      img.src = args.image;
+    }
+
+    function onRender(args, theme, disabled) {
+      S.args = args;
+      S.disabled = disabled;
+      applyTheme(theme, args.dark);
+      if (args.image_digest !== S.digest) {         // a different image: start over
+        S.digest = args.image_digest;
+        S.lastHover = null;
+        S.pending = [];
+        S.needsFit = true;
+        closeForm();
+      }
+      if (args.mode !== "calibrate") closeForm();
+      const acked = new Set(args.acked || []);
+      if (S.pending.length) S.pending = S.pending.filter((p) => !acked.has(p.id));
+      if (!S.pending.length) { clearTimeout(S.timer); S.resends = 0; if (S.statusWarn) S.statusMsg = null; }
+      const h = clamp(Number(args.view_height) || 640, 300, 1600);
+      if (stage.style.height !== h + "px") stage.style.height = h + "px";
+      const rot = Number(args.rotation) || 0;
+      if (Math.abs(rot - S.view.rot) > 1e-9) { S.view.rot = rot; S.needsFit = true; }
+      if (args.image_key !== S.imgKey) loadImage(args);
+      else if (S.needsFit && S.ready) fitView();
+      resize();
+      if (S.hover) S.hoverHit = S.drag || S.form ? null : hitTest(S.hover.sx, S.hover.sy);
+      scheduleDraw();
+      reportHeight();
+    }
+
+    window.addEventListener("message", (event) => {
+      const msg = event.data;
+      if (!msg || msg.type !== "streamlit:render") return;
+      onRender(msg.args || {}, msg.theme, !!msg.disabled);
+    });
+
+    new ResizeObserver(() => { resize(); reportHeight(); }).observe(app);
+    window.__plotDigitizer = { S: S, worldToScreen: worldToScreen, screenToWorld: screenToWorld,
+                               fitView: fitView, parseNumber: parseNumber };
+
+    Streamlit.ready();
+    resize();
+    reportHeight();
+  })();
+  </script>
+</body>
+</html>

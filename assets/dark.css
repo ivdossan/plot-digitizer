@@ -1,0 +1,299 @@
+/* Dark mode for the Plot Digitizer: warm charcoal surfaces, linen text and
+ * the same forest green (a step lighter so it reads on the dark page).
+ * app.py injects this file only while the "Dark mode" toggle is on.  It
+ * recolours the page, the sidebar and the Streamlit widgets; the interactive
+ * canvas switches to its own dark colours at the same time.
+ * Note: never write a less-than sign in this file (not even in a comment):
+ * Streamlit's HTML sanitiser drops a style block whose text looks like a tag. */
+
+:root {
+  --pd-dark-bg: #1c1b18;
+  --pd-dark-sidebar: #22211d;
+  --pd-dark-surface: #262420;
+  --pd-dark-hover: #302d27;
+  --pd-dark-border: rgba(236, 230, 216, 0.14);
+  --pd-dark-text: #ece7dc;
+  --pd-dark-muted: #a39c8e;
+  --pd-dark-green: #3d8160;
+  --pd-dark-green-hover: #46906c;
+  --pd-dark-green-ink: #8cc7a1;
+  /* variables used by assets/styles.css */
+  --pd-bg: #1c1b18;
+  --pd-surface: #262420;
+  --pd-surface-2: #2d2b26;
+  --pd-border: rgba(236, 230, 216, 0.14);
+  --pd-border-strong: rgba(236, 230, 216, 0.26);
+  --pd-ink: #ece7dc;
+  --pd-ink-2: #d6d0c3;
+  --pd-muted: #a39c8e;
+  --pd-primary: #3d8160;
+  --pd-primary-strong: #46906c;
+  --pd-primary-soft: rgba(140, 199, 161, 0.12);
+  --pd-accent-ink: #8cc7a1;
+  --pd-ok: #8cc7a1;
+  --pd-ok-soft: rgba(140, 199, 161, 0.1);
+  --pd-warn: #d9a54a;
+  --pd-warn-soft: rgba(217, 165, 74, 0.12);
+  --pd-err: #e58c7c;
+  --pd-err-soft: rgba(229, 140, 124, 0.12);
+  --pd-zebra: rgba(236, 230, 216, 0.035);
+  color-scheme: dark;
+}
+
+/* ------------------------------------------------- page, header, sidebar */
+html, body,
+.stApp,
+[data-testid="stApp"],
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"],
+[data-testid="stHeader"],
+[data-testid="stBottom"] > div {
+  background-color: var(--pd-dark-bg) !important;
+  color: var(--pd-dark-text);
+}
+
+[data-testid="stSidebar"],
+[data-testid="stSidebarContent"],
+[data-testid="stSidebarHeader"] {
+  background-color: var(--pd-dark-sidebar) !important;
+}
+
+[data-testid="stSidebar"] { border-right: 1px solid var(--pd-dark-border) !important; }
+
+[data-testid="stHeader"] svg,
+[data-testid="stToolbar"] button,
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stExpandSidebarButton"],
+[data-testid="stMainMenu"] button {
+  color: var(--pd-dark-text) !important;
+}
+
+/* -------------------------------------------------------------- text */
+.stApp [data-testid="stHtml"],
+.stApp p,
+.stApp li,
+.stApp label,
+.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6,
+.stApp [data-testid="stMarkdownContainer"],
+.stApp [data-testid="stWidgetLabel"],
+.stApp [data-testid="stHeading"],
+.stApp [data-testid="stHeadingWithActionElements"] {
+  color: var(--pd-dark-text) !important;
+}
+
+.stApp [data-testid="stCaptionContainer"],
+.stApp [data-testid="stCaptionContainer"] p {
+  color: var(--pd-dark-muted) !important;
+}
+
+.stApp a { color: var(--pd-dark-green-ink); }
+
+/* -------------------------------------------------- inputs and selects */
+.stApp [data-baseweb="input"],
+.stApp [data-baseweb="base-input"],
+.stApp [data-baseweb="textarea"],
+.stApp [data-baseweb="select"] > div {
+  background-color: var(--pd-dark-surface) !important;
+  border-color: var(--pd-dark-border) !important;
+}
+
+.stApp [data-baseweb="input"]:focus-within,
+.stApp [data-baseweb="select"] > div:focus-within {
+  border-color: var(--pd-dark-green-ink) !important;
+}
+
+.stApp input,
+.stApp textarea {
+  color: var(--pd-dark-text) !important;
+  -webkit-text-fill-color: var(--pd-dark-text);
+  caret-color: var(--pd-dark-text);
+  background-color: transparent !important;
+}
+
+.stApp input:disabled { -webkit-text-fill-color: var(--pd-dark-muted); color: var(--pd-dark-muted) !important; }
+
+.stApp input::placeholder,
+.stApp textarea::placeholder {
+  color: var(--pd-dark-muted) !important;
+  -webkit-text-fill-color: var(--pd-dark-muted);
+}
+
+.stApp [data-baseweb="select"] div,
+.stApp [data-baseweb="select"] span { color: var(--pd-dark-text); }
+
+.stApp [data-baseweb="select"] svg,
+.stApp [data-baseweb="input"] svg { color: var(--pd-dark-muted); fill: var(--pd-dark-muted); }
+
+/* ------------- menus, popovers and tooltips (rendered at the page level) */
+[data-baseweb="popover"] > div,
+[data-baseweb="menu"],
+[data-baseweb="popover"] ul,
+[data-testid="stPopoverBody"],
+[data-testid="stSelectboxVirtualDropdown"] {
+  background-color: var(--pd-dark-surface) !important;
+  color: var(--pd-dark-text) !important;
+  border-color: var(--pd-dark-border) !important;
+}
+
+[data-baseweb="menu"] li,
+[data-baseweb="popover"] li,
+[data-baseweb="popover"] [role="option"] {
+  color: var(--pd-dark-text) !important;
+  background-color: transparent;
+}
+
+[data-baseweb="menu"] li:hover,
+[data-baseweb="popover"] li:hover,
+[data-baseweb="popover"] [role="option"]:hover,
+[data-baseweb="popover"] [aria-selected="true"] {
+  background-color: var(--pd-dark-hover) !important;
+}
+
+[data-testid="stPopoverBody"] p,
+[data-testid="stPopoverBody"] label,
+[data-testid="stPopoverBody"] span { color: var(--pd-dark-text) !important; }
+
+[data-baseweb="tooltip"] > div,
+[data-testid="stTooltipContent"] {
+  background-color: var(--pd-dark-surface) !important;
+  color: var(--pd-dark-text) !important;
+}
+
+/* ------------------------------------------------------------- buttons */
+.stApp [data-testid="stBaseButton-secondary"],
+.stApp [data-testid="stPopoverButton"],
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-secondary"],
+.stApp [data-testid="stBaseButton-segmented_control"] {
+  background-color: var(--pd-dark-surface) !important;
+  color: var(--pd-dark-text) !important;
+  border-color: var(--pd-dark-border) !important;
+}
+
+.stApp [data-testid="stBaseButton-secondary"]:hover:not(:disabled),
+.stApp [data-testid="stPopoverButton"]:hover,
+.stApp [data-testid="stBaseButton-segmented_control"]:hover {
+  border-color: var(--pd-dark-green-ink) !important;
+  color: var(--pd-dark-green-ink) !important;
+}
+
+.stApp [data-testid="stBaseButton-segmented_controlActive"] {
+  background-color: rgba(140, 199, 161, 0.16) !important;
+  color: var(--pd-dark-text) !important;
+  border-color: var(--pd-dark-green-ink) !important;
+}
+
+.stApp [data-testid="stBaseButton-secondary"] p,
+.stApp [data-testid="stPopoverButton"] p,
+.stApp [data-testid="stBaseButton-segmented_control"] p,
+.stApp [data-testid="stBaseButton-segmented_controlActive"] p { color: inherit !important; }
+
+.stApp [data-testid="stBaseButton-primary"],
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-primary"] {
+  background-color: var(--pd-dark-green) !important;
+  border-color: var(--pd-dark-green) !important;
+  color: #ffffff !important;
+}
+
+.stApp [data-testid="stBaseButton-primary"]:hover:not(:disabled) {
+  background-color: var(--pd-dark-green-hover) !important;
+  border-color: var(--pd-dark-green-hover) !important;
+}
+
+.stApp [data-testid="stBaseButton-primary"] p { color: #ffffff !important; }
+
+/* disabled controls: dimmed, but still legible */
+.stApp button:disabled { opacity: 1; }
+
+.stApp [data-testid="stBaseButton-secondary"]:disabled,
+.stApp [data-testid="stBaseButton-primary"]:disabled,
+.stApp [data-testid="stDownloadButton"] button:disabled {
+  background-color: transparent !important;
+  border: 1px dashed var(--pd-dark-border) !important;
+  color: var(--pd-dark-muted) !important;
+}
+
+.stApp button:disabled p { color: var(--pd-dark-muted) !important; }
+
+/* ------------------------------------------------------- file uploader */
+.stApp [data-testid="stFileUploaderDropzone"] {
+  background-color: var(--pd-dark-surface) !important;
+  color: var(--pd-dark-text) !important;
+  border-color: var(--pd-dark-border) !important;
+}
+
+.stApp [data-testid="stFileUploaderDropzoneInstructions"] span,
+.stApp [data-testid="stFileUploaderDropzoneInstructions"] small,
+.stApp [data-testid="stFileUploaderFile"] small { color: var(--pd-dark-muted) !important; }
+
+.stApp [data-testid="stFileUploaderFile"],
+.stApp [data-testid="stFileUploaderFileName"] { color: var(--pd-dark-text) !important; }
+
+.stApp .st-key-start_upload [data-testid="stFileUploaderDropzone"] {
+  background-color: var(--pd-dark-surface) !important;
+  border-color: rgba(236, 230, 216, 0.28) !important;
+}
+
+.stApp .st-key-start_upload [data-testid="stFileUploaderDropzone"]:hover {
+  background-color: rgba(140, 199, 161, 0.08) !important;
+  border-color: var(--pd-dark-green-ink) !important;
+}
+
+/* ------------------------------------------------------------ expanders */
+.stApp [data-testid="stExpander"] details {
+  background-color: transparent !important;
+  border-color: var(--pd-dark-border) !important;
+}
+
+.stApp [data-testid="stExpander"] summary {
+  color: var(--pd-dark-text) !important;
+  background-color: transparent !important;
+}
+.stApp [data-testid="stExpander"] summary:hover { background-color: var(--pd-dark-hover) !important; }
+.stApp [data-testid="stExpander"] summary svg { color: var(--pd-dark-text) !important; fill: currentColor; }
+
+/* bordered containers (the "Axes & image options" card) */
+.stApp [data-testid="stVerticalBlock"] { border-color: var(--pd-dark-border) !important; }
+
+/* ---------------------------------------------------- sliders and radios */
+.stApp [data-testid="stSliderThumbValue"],
+.stApp [data-testid="stSliderTickBarMin"],
+.stApp [data-testid="stSliderTickBarMax"] { color: var(--pd-dark-text) !important; }
+
+/* off-state of toggles and radios: a mid-tone that still reads 3:1 */
+.stApp label[data-baseweb="checkbox"]:has(input[aria-checked="false"]) > div:first-child {
+  background-color: rgba(236, 230, 216, 0.4) !important;
+}
+
+.stApp label[data-baseweb="radio"]:has(input:not(:checked)) > div:first-child {
+  background-color: rgba(236, 230, 216, 0.4) !important;
+}
+
+.stApp label[data-baseweb="radio"]:has(input:not(:checked)) > div:first-child > div {
+  background-color: var(--pd-dark-bg) !important;
+}
+
+/* ------------------------------------------------------ alerts & toasts */
+.stApp [data-testid="stAlertContainer"] {
+  background-color: var(--pd-dark-surface) !important;
+  border: 1px solid var(--pd-dark-border);
+}
+
+.stApp [data-testid="stAlertContainer"] p,
+.stApp [data-testid="stAlertContainer"] div,
+.stApp [data-testid="stAlertContainer"] span { color: var(--pd-dark-text) !important; }
+
+[data-testid="stToast"] {
+  background-color: var(--pd-dark-surface) !important;
+  color: var(--pd-dark-text) !important;
+  border: 1px solid var(--pd-dark-border);
+}
+
+[data-testid="stToast"] p,
+[data-testid="stToast"] span { color: var(--pd-dark-text) !important; }
+
+/* ------------------------------------------------- tables and our blocks */
+/* The editable table is drawn on an HTML canvas with the light theme, so invert
+ * it; hue-rotate turns the inverted hues back, keeping the linen warm. */
+.stApp [data-testid="stDataFrame"] { filter: invert(0.9) hue-rotate(180deg); }
+
+.stApp .pd-dot { box-shadow: 0 0 0 1px rgba(236, 230, 216, 0.35); }

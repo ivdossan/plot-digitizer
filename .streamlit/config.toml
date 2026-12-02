@@ -1,0 +1,46 @@
+[server]
+# Allow larger scans (MB)
+maxUploadSize = 50
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Students see only viewer options in the top-right menu (no Deploy / Rerun).
+toolbarMode = "viewer"
+
+# Minimal warm theme: linen surfaces, ink text and one forest-green accent.
+# The dark mode is a stylesheet (assets/dark.css) switched on by the toggle in
+# the app, so only the light colours are set here.
+[theme]
+base = "light"
+primaryColor = "#2F6B4F"
+backgroundColor = "#F7F4EC"
+secondaryBackgroundColor = "#FFFDF8"
+textColor = "#26231D"
+linkColor = "#2F6B4F"
+borderColor = "#DED6C5"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "0.5rem"
+buttonRadius = "0.5rem"
+font = "sans-serif"
+headingFont = "serif"
+dataframeHeaderBackgroundColor = "#F1ECE1"
+dataframeBorderColor = "#E6DFD1"
+# status colours (alerts, toasts), tuned to the warm palette
+greenColor = "#2F6B4F"
+redColor = "#A33A2C"
+orangeColor = "#B5651D"
+yellowColor = "#B07F0C"
+blueColor = "#2B6391"
+grayColor = "#6B6457"
+greenTextColor = "#285C44"
+redTextColor = "#8E3226"
+yellowTextColor = "#74500F"
+blueTextColor = "#24557D"
+
+[theme.sidebar]
+backgroundColor = "#EFEADF"
+secondaryBackgroundColor = "#FFFDF8"
+headingFont = "serif"

@@ -1,0 +1,459 @@
+/* Page styles for the Plot Digitizer (loaded with st.html in app.py).
+ *
+ * Minimal and warm: linen surfaces, ink text, hairline borders and a single
+ * forest-green accent.  No gradients, no shadows beyond a hairline lift.
+ * Note: never write a less-than sign in this file (not even in a comment):
+ * Streamlit's HTML sanitiser drops a style block whose text looks like a tag. */
+
+:root {
+  --pd-bg: #f7f4ec;
+  --pd-surface: #fffdf8;
+  --pd-surface-2: #f1ece1;
+  --pd-border: #ded6c5;
+  --pd-border-strong: #c9bea9;
+  --pd-ink: #26231d;
+  --pd-ink-2: #4a453c;
+  --pd-muted: #6b6457;
+  --pd-primary: #2f6b4f;
+  --pd-primary-strong: #275a42;
+  --pd-primary-soft: rgba(47, 107, 79, 0.09);
+  --pd-accent-ink: #2f6b4f;               /* green used as text or a thin line */
+  --pd-on-primary: #ffffff;
+  --pd-ok: #2f6b4f;
+  --pd-ok-soft: rgba(47, 107, 79, 0.09);
+  --pd-warn: #8a5a14;
+  --pd-warn-soft: rgba(176, 127, 12, 0.11);
+  --pd-err: #a33a2c;
+  --pd-err-soft: rgba(163, 58, 44, 0.08);
+  --pd-zebra: rgba(38, 35, 29, 0.028);
+}
+
+/* keep lines and controls at a readable length on very wide screens */
+.block-container {
+  padding-top: 3.2rem;
+  max-width: 1480px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* ---------------------------------------------------------------- header */
+.st-key-pd_header {
+  padding-bottom: 0.55rem;
+  border-bottom: 1px solid var(--pd-border);
+  margin-bottom: 0.35rem;
+}
+
+.st-key-pd_header label,
+.st-key-pd_header label p { white-space: nowrap; }
+
+/* ------------------------------------------- readable secondary text (AA) */
+/* Streamlit draws captions at 60% opacity (about 4:1 here); use the muted ink
+ * instead, which is 5.3:1 on the linen page and 4.9:1 in the sidebar. */
+.stApp [data-testid="stCaptionContainer"] {
+  opacity: 1 !important;
+  color: var(--pd-muted) !important;
+}
+
+.stApp [data-testid="stCaptionContainer"] p { color: inherit !important; }
+
+.stApp [data-testid="stFileUploaderDropzoneInstructions"] span,
+.stApp [data-testid="stFileUploaderDropzoneInstructions"] small {
+  color: var(--pd-muted) !important;
+}
+
+/* show the whole list of formats in the narrow sidebar instead of cutting it off */
+[data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"],
+[data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] * {
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+
+/* --------- off-state of toggles and radios: visible (3.5:1 page, 3.1:1 sidebar) */
+.stApp label[data-baseweb="checkbox"]:has(input[aria-checked="false"]) > div:first-child {
+  background-color: #8c8372 !important;
+}
+
+.stApp label[data-baseweb="radio"]:has(input:not(:checked)) > div:first-child {
+  background-color: #8c8372 !important;
+}
+
+.st-key-pd_header h1 {
+  margin: 0;
+  padding: 0.2rem 0 0.1rem;
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.012em;
+  color: var(--pd-ink);
+}
+
+/* -------------------------------------------------------- section headings */
+.stApp h3 {
+  font-size: 1.3rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+
+[data-testid="stSidebar"] h3 {
+  font-size: 1.12rem;
+  padding-bottom: 0.2rem;
+}
+
+/* --------------------------------------- big upload button (start page) */
+.st-key-start_upload { margin-top: 22px; }
+
+.st-key-start_upload [data-testid="stFileUploaderDropzone"] {
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 40px 24px;
+  text-align: center;
+  border: 1.5px dashed var(--pd-border-strong);
+  border-radius: 16px;
+  background: var(--pd-surface);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.st-key-start_upload [data-testid="stFileUploaderDropzone"]:hover {
+  border-color: var(--pd-primary);
+  background: var(--pd-primary-soft);
+}
+
+.st-key-start_upload [data-testid="stFileUploaderDropzone"] button {
+  min-height: 3.25rem;
+  padding: 0.7rem 2.4rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+  border-radius: 10px;
+  color: var(--pd-on-primary) !important;
+  background: var(--pd-primary) !important;
+  border: 1px solid var(--pd-primary) !important;
+}
+
+.st-key-start_upload [data-testid="stFileUploaderDropzone"] button:hover {
+  background: var(--pd-primary-strong) !important;
+  border-color: var(--pd-primary-strong) !important;
+}
+
+.st-key-start_upload [data-testid="stFileUploaderDropzone"] button * {
+  color: var(--pd-on-primary) !important;
+  font-size: inherit !important;
+}
+
+.st-key-start_upload [data-testid="stFileUploaderDropzone"] button svg {
+  width: 1.35rem;
+  height: 1.35rem;
+  fill: currentColor;
+}
+
+.st-key-start_upload [data-testid="stFileUploaderDropzoneInstructions"],
+.st-key-start_upload [data-testid="stFileUploaderDropzoneInstructions"] * {
+  font-size: 0.95rem !important;
+  color: var(--pd-muted);
+}
+
+/* "how it works" line under the start page's upload button */
+.pd-howto {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 28px;
+  list-style: none;
+  counter-reset: howto;
+  margin: 16px 0 0;
+  padding: 0;
+  font-size: 14px;
+  color: var(--pd-muted);
+}
+
+.pd-howto li { counter-increment: howto; display: flex; align-items: center; gap: 8px; }
+
+.pd-howto li::before {
+  content: counter(howto);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pd-accent-ink);
+  border: 1.5px solid var(--pd-accent-ink);
+}
+
+.pd-howto b { color: var(--pd-ink); font-weight: 600; }
+
+/* --------------------------------------------------------------- stepper */
+.pd-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 6px;
+}
+
+.pd-stepper-wrap { container-type: inline-size; }   /* the steps react to the space they get */
+
+.pd-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 0;
+  color: var(--pd-muted);
+}
+
+/* a hairline connects each step to the next */
+.pd-step:not(:last-child)::after {
+  content: "";
+  flex: 1 1 24px;
+  min-width: 16px;
+  height: 1px;
+  margin: 0 14px 0 4px;
+  background: var(--pd-border);
+}
+
+.pd-step-icon {
+  flex: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pd-muted);
+  background: var(--pd-surface);
+  border: 1.5px solid var(--pd-border-strong);
+}
+
+.pd-step-body { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.pd-step-body b { font-size: 14px; font-weight: 600; color: var(--pd-ink-2); }
+.pd-step-body small {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--pd-muted);
+  overflow-wrap: anywhere;            /* wrap onto a second line rather than cut off */
+}
+
+.pd-step--done .pd-step-icon {
+  background: var(--pd-primary);
+  border-color: var(--pd-primary);
+  color: transparent;
+}
+
+/* check mark drawn with two borders (no icon font, no emoji) */
+.pd-step--done .pd-step-icon::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--pd-on-primary);
+  border-bottom: 2px solid var(--pd-on-primary);
+  transform: translate(-50%, -65%) rotate(-45deg);
+}
+
+.pd-step--current .pd-step-icon {
+  border-color: var(--pd-accent-ink);
+  background: var(--pd-primary-soft);
+}
+
+.pd-step--current .pd-step-icon::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pd-accent-ink);
+}
+
+.pd-step--current .pd-step-body b { color: var(--pd-ink); }
+.pd-step--done .pd-step-body b { color: var(--pd-ink); }
+.pd-step--locked .pd-step-icon { border-style: dashed; }
+.pd-step--locked { opacity: 0.75; }
+
+/* narrow main area: two rows of two steps */
+@container (max-width: 620px) {
+  .pd-stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 6px; }
+  .pd-step:nth-child(2)::after { display: none; }
+}
+
+/* ---------------------------------------------------- calibration status */
+.pd-calib-msg {
+  margin: 4px 0 6px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--pd-ink);
+  border-left: 3px solid var(--pd-primary);
+  background: var(--pd-primary-soft);
+}
+
+.pd-calib-msg--ok { border-left-color: var(--pd-ok); background: var(--pd-ok-soft); }
+.pd-calib-msg--warn { border-left-color: var(--pd-warn); background: var(--pd-warn-soft); }
+.pd-calib-msg--error { border-left-color: var(--pd-err); background: var(--pd-err-soft); }
+.pd-calib-msg--info { border-left-color: var(--pd-border-strong); background: var(--pd-surface-2); }
+
+/* ------------------------------------------------------- dataset chips */
+.pd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+
+.pd-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--pd-muted);
+}
+
+.pd-chip small {
+  font-size: 12px;
+  color: var(--pd-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pd-chip--active {
+  color: var(--pd-ink);
+  font-weight: 600;
+  background: var(--pd-surface);
+  border-color: var(--pd-border);
+}
+
+.pd-dot {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+/* ------------------------------------------------------ section titles */
+.pd-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--pd-ink);
+  margin-bottom: 6px;
+}
+
+.pd-section-title small {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--pd-muted);
+  padding: 1px 8px;
+  border: 1px solid var(--pd-border);
+  border-radius: 999px;
+}
+
+/* --------------------------------------------------------- CSV preview */
+.pd-csv {
+  max-height: 380px;
+  overflow: auto;
+  border: 1px solid var(--pd-border);
+  border-radius: 10px;
+  background: var(--pd-surface);
+  margin-bottom: 10px;
+}
+
+.pd-csv table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pd-ink);
+}
+
+.pd-csv th,
+.pd-csv td {
+  padding: 5px 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.pd-csv thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--pd-surface-2);
+}
+
+.pd-csv thead tr.pd-sub th {
+  top: 31px;
+  font-weight: 400;
+  color: var(--pd-muted);
+  border-bottom: 1px solid var(--pd-border-strong);
+}
+
+.pd-csv .pd-ds-head {
+  font-weight: 600;
+  border-bottom: 2px solid var(--pd-border);
+}
+
+.pd-csv .pd-ds-head .pd-dot { margin-right: 7px; }
+
+.pd-csv tbody tr:nth-child(even) td { background: var(--pd-zebra); }
+.pd-csv tbody td:nth-child(2n + 1) { border-left: 1px solid var(--pd-border); }
+.pd-csv thead tr.pd-sub th:nth-child(2n + 1) { border-left: 1px solid var(--pd-border); }
+
+.pd-muted { color: var(--pd-muted); }
+.pd-note { font-size: 12.5px; margin: -2px 0 8px; }
+
+.pd-empty {
+  padding: 18px;
+  text-align: center;
+  color: var(--pd-muted);
+  border: 1px dashed var(--pd-border-strong);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+
+/* -------------------------------------------------------- graph library */
+.pd-lib-item { line-height: 1.3; margin-bottom: 4px; min-width: 0; }
+
+.pd-lib-name {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--pd-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pd-lib-meta { font-size: 12px; color: var(--pd-muted); }
+
+.pd-lib-current {
+  display: inline-block;
+  margin: 2px 0 1px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pd-accent-ink);
+  background: var(--pd-primary-soft);
+  border: 1px solid color-mix(in srgb, var(--pd-accent-ink) 35%, transparent);
+}
+
+/* --------------------------------------------------------------- footer */
+.pd-footer {
+  margin-top: 32px;
+  padding-top: 12px;
+  border-top: 1px solid var(--pd-border);
+  font-size: 12.5px;
+  color: var(--pd-muted);
+  text-align: center;
+}
