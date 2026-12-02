@@ -7,8 +7,8 @@ and reopened later, and the whole app has a dark mode.
 
 > NE 111 term project · Python + HTML + CSS · hosted on Streamlit Community Cloud
 
-**Author:** *(your name)*  
-**Live app:** `https://<your-app-name>.streamlit.app` *(add your link after deploying – see below)*
+**Author:** *(Ihan Vítor Oliveira Damasceno dos Santos)*  
+**Live app:** https://plot-digitizer-d93npitkbgraw26jap9bjp.streamlit.app/ *
 
 ---
 
